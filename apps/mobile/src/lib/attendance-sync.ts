@@ -1,6 +1,8 @@
 import { apiClient } from '../infrastructure/api';
+import { useAuthStore } from '../store/auth';
 
 export interface OfflineAttendanceRecord {
+  userId?: string;
   sessionId: string;
   totpToken: string;
   location: {
@@ -14,6 +16,7 @@ export interface OfflineAttendanceRecord {
     os: string;
   };
   timestamp: string;
+  offlineSeq?: number;
 }
 
 export interface SyncResult {
@@ -26,28 +29,39 @@ export interface SyncResult {
 export async function batchSyncOfflineAttendance(records: OfflineAttendanceRecord[]): Promise<SyncResult> {
   const result: SyncResult = { processed: 0, skipped: 0, errors: [] };
   const CHUNK_SIZE = 1000;
+  const fallbackUserId = useAuthStore.getState().userId;
 
   for (let i = 0; i < records.length; i += CHUNK_SIZE) {
     const chunk = records.slice(i, i + CHUNK_SIZE);
-    
-    // Map to expected snake_case format for the backend
-    const payload = {
-      records: chunk.map(r => ({
+
+    // Map to expected flat snake_case format for POST /v1/attendance/sync-offline
+    const mappedRecords = [];
+    for (const r of chunk) {
+      const userId = r.userId ?? fallbackUserId;
+      if (!userId) {
+        result.skipped++;
+        result.errors.push({ error: 'Missing userId for offline attendance record' });
+        continue;
+      }
+      mappedRecords.push({
+        user_id: userId,
         session_id: r.sessionId,
-        totp_token: r.totpToken,
-        location: {
-          lat: r.location.lat,
-          lng: r.location.lng,
-          accuracy: r.location.accuracy,
-          mocked: r.location.mocked,
-        },
-        device: {
-          id: r.device.id,
-          os: r.device.os,
-        },
-        timestamp: r.timestamp,
-      })),
-    };
+        scanned_token: r.totpToken,
+        scan_timestamp: r.timestamp,
+        device_id: r.device.id,
+        gps_lat: r.location.lat,
+        gps_lng: r.location.lng,
+        gps_accuracy: r.location.accuracy,
+        mock_location_detected: r.location.mocked,
+        ...(r.offlineSeq !== undefined ? { offline_seq: r.offlineSeq } : {}),
+      });
+    }
+
+    if (mappedRecords.length === 0) {
+      continue;
+    }
+
+    const payload = { records: mappedRecords };
 
     try {
       const response: any = await apiClient('/v1/attendance/sync-offline', {

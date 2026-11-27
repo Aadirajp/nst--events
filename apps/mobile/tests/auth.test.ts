@@ -201,5 +201,26 @@ describe('Phase 1 Authentication Completion Tests', () => {
       expect(GoogleSignin.signOut).toHaveBeenCalledTimes(1);
       expect(router.replace).toHaveBeenCalledWith('/(auth)');
     });
+
+    it('resets refresh lock if refreshAccessToken rejects so subsequent 401s can retry', async () => {
+      await useAuthStore.getState().setSession('user-uuid-789', 'expired-token', 'refresh-token');
+
+      const refreshSpy = vi
+        .spyOn(useAuthStore.getState(), 'refreshAccessToken')
+        .mockRejectedValueOnce(new Error('Network glitch'))
+        .mockResolvedValueOnce({ status: 'SUCCESS', token: 'fresh-token' });
+
+      mockFetch
+        .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })
+        .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) })
+        .mockResolvedValueOnce({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) });
+
+      await expect(apiClient('/v1/events')).rejects.toThrow('Network glitch');
+      const secondResult = await apiClient('/v1/events');
+
+      expect(secondResult).toEqual({ ok: true });
+      expect(refreshSpy).toHaveBeenCalledTimes(2);
+      refreshSpy.mockRestore();
+    });
   });
 });
